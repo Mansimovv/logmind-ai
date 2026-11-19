@@ -1,0 +1,89 @@
+[project]
+name = "logmind"
+version = "0.1.0"
+description = "AI-powered observability and root cause analysis over Grafana/Loki, driven from Telegram."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.163,<1",
+    "uvicorn[standard]>=0.54",
+    "pydantic[email]>=2.14,<3",
+    "pydantic-settings>=2.16,<3",
+    "sqlalchemy[asyncio]>=2.1,<2.2",
+    "alembic>=1.20,<2",
+    "asyncpg>=0.32",
+    "redis>=5.3,<6",
+    "arq>=0.28",
+    "aiogram>=3.32,<4",
+    "httpx2>=2.16,<3",
+    "anthropic>=2.10,<3",
+    "openai>=3.55,<4",
+    "cryptography>=50",
+    "argon2-cffi>=25.1",
+    "pyjwt>=2.15",
+    "python-multipart>=0.0.34",
+]
+
+[project.scripts]
+logmind = "app.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5",
+    "aiosqlite>=0.22",
+    "fakeredis>=2.40",
+    "ruff>=0.17",
+    "mypy>=2.4",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+filterwarnings = ["error::pytest.PytestUnraisableExceptionWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC", "RUF", "SIM", "PL"]
+ignore = [
+    "PLR0913", # explicit dependency injection produces wide constructors by design
+    "PLR2004", # protocol constants (HTTP codes) read clearer inline
+    "RUF012",
+    # The agent loop, LogQL lexer and HTTP error mapping are deliberately linear state
+    # machines; splitting them to satisfy branch/return counts would hide the control flow.
+    "PLR0911",
+    "PLR0912",
+    "PLR0915",
+    "PLR0917",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "PLR0915", "PLR2004"]
+"migrations/**" = ["E501"]
+# Telegram messages intentionally use typographic characters (×, –, →, …).
+"app/telegram/**" = ["RUF001"]
+"tests/integration/test_telegram.py" = ["RUF001"]
+
+[tool.mypy]
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+strict = true
+warn_unused_ignores = true
+disallow_untyped_decorators = false
+exclude = ["migrations/", "tests/"]
+
+[[tool.mypy.overrides]]
+module = ["arq.*", "fakeredis.*"]
+ignore_missing_imports = true

@@ -1,0 +1,119 @@
+# LogMind production stack: PostgreSQL, Redis, one-shot migrations, API, worker, Telegram bot.
+# Usage: cp .env.example .env && edit it, then `docker compose up -d --build`.
+
+x-app: &app
+  image: logmind:latest
+  build: .
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://logmind:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/logmind
+    REDIS_URL: redis://redis:6379/0
+    APP_ENV: production
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  depends_on: &app-depends
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+  logging: &logging
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+services:
+  postgres:
+    image: postgres:17.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: logmind
+      POSTGRES_USER: logmind
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U logmind -d logmind"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1000"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    environment:
+      DATABASE_URL: postgresql+asyncpg://logmind:${POSTGRES_PASSWORD}@postgres:5432/logmind
+      REDIS_URL: redis://redis:6379/0
+      APP_ENV: production
+      # A reverse proxy on the host reaches the API through the Docker gateway of the network
+      # below, so trust X-Forwarded-For from that network only (see docs/DEPLOYMENT.md).
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-${LOGMIND_DOCKER_SUBNET:-172.30.240.0/24}}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "logmind", "healthcheck", "api"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+
+  worker:
+    <<: *app
+    command: ["arq", "app.workers.main.WorkerSettings"]
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "logmind", "healthcheck", "worker"]
+      interval: 60s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+
+  bot:
+    <<: *app
+    command: ["python", "-m", "app.telegram.bot"]
+    healthcheck:
+      test: ["CMD", "logmind", "healthcheck", "bot"]
+      interval: 60s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+
+networks:
+  default:
+    ipam:
+      config:
+        # Pinned so the gateway address (trusted for X-Forwarded-For) is known.
+        - subnet: ${LOGMIND_DOCKER_SUBNET:-172.30.240.0/24}
+
+volumes:
+  pgdata:
+  redisdata:

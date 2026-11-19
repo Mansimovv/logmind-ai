@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# LogMind: never commit any environment file except the documented example.
+.env.*
+!.env.example
