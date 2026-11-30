@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from app.ai.providers.anthropic import AnthropicProvider
 from app.ai.providers.base import LLMProvider
+from app.ai.providers.claude_code import ClaudeCodeProvider
 from app.ai.providers.openai import OpenAIProvider
 from app.core.config import AIProviderName, Settings
 
@@ -16,6 +17,8 @@ def configured_providers(settings: Settings) -> set[AIProviderName]:
         available.add(AIProviderName.ANTHROPIC)
     if settings.openai_api_key is not None:
         available.add(AIProviderName.OPENAI)
+    if settings.claude_code_oauth_token is not None:
+        available.add(AIProviderName.CLAUDE_CODE)
     return available
 
 
@@ -29,6 +32,10 @@ def create_provider(settings: Settings, provider: AIProviderName) -> LLMProvider
             max_retries=settings.ai_max_retries,
             refusal_fallback=settings.anthropic_refusal_fallback,
         )
+    if provider is AIProviderName.CLAUDE_CODE:
+        if settings.claude_code_oauth_token is None:
+            raise ProviderNotConfiguredError("CLAUDE_CODE_OAUTH_TOKEN is not set on the server")
+        return ClaudeCodeProvider(oauth_token=settings.claude_code_oauth_token.get_secret_value())
     if settings.openai_api_key is None:
         raise ProviderNotConfiguredError("OPENAI_API_KEY is not set on the server")
     return OpenAIProvider(

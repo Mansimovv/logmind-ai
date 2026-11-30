@@ -22,10 +22,10 @@ from app.services.projects import ProjectService
 
 
 async def resolve_effective_config(
-    session: AsyncSession, settings: Settings, *, organization_id: UUID, project_id: UUID
+    session: AsyncSession, settings: Settings, *, organization_id: UUID, project_id: UUID | None
 ) -> EffectiveAIConfig:
     repo = AIConfigRepository(session)
-    config = await repo.get_for_project(organization_id, project_id)
+    config = await repo.get_for_project(organization_id, project_id) if project_id else None
     source: str = "project"
     if config is None:
         config = await repo.get_for_org(organization_id)

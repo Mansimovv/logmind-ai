@@ -24,11 +24,13 @@ class Environment(StrEnum):
 class AIProviderName(StrEnum):
     ANTHROPIC = "anthropic"
     OPENAI = "openai"
+    CLAUDE_CODE = "claude_code"  # Claude subscription via the Claude Agent SDK
 
 
 DEFAULT_MODELS: dict[AIProviderName, str] = {
     AIProviderName.ANTHROPIC: "claude-opus-5-5",
     AIProviderName.OPENAI: "gpt-5",
+    AIProviderName.CLAUDE_CODE: "claude-sonnet-5-5",
 }
 
 
@@ -79,6 +81,8 @@ class Settings(BaseSettings):
     # --- telegram ----------------------------------------------------------------------------
     telegram_bot_token: SecretStr | None = None
     telegram_link_code_ttl_seconds: int = Field(default=900, ge=60, le=86400)
+    # IANA zone used to read times the user mentions in chat ("since 14:00") and to show times.
+    chat_timezone: str = "UTC"
 
     # --- AI ----------------------------------------------------------------------------------
     ai_provider: AIProviderName = AIProviderName.ANTHROPIC
@@ -92,6 +96,8 @@ class Settings(BaseSettings):
     anthropic_refusal_fallback: bool = True
     openai_api_key: SecretStr | None = None
     openai_base_url: str | None = None
+    # From `claude setup-token`; usage counts against that Claude subscription.
+    claude_code_oauth_token: SecretStr | None = None
 
     # --- investigation budgets ---------------------------------------------------------------
     investigation_max_tool_calls: int = Field(default=25, ge=1, le=200)
@@ -146,6 +152,7 @@ class Settings(BaseSettings):
         "openai_base_url",
         "anthropic_api_key",
         "openai_api_key",
+        "claude_code_oauth_token",
         "telegram_bot_token",
         mode="before",
     )

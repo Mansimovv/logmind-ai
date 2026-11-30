@@ -15,6 +15,7 @@ from app.ai.prompts.investigator import SYSTEM_PROMPT, budget_notice, repair_not
 from app.ai.providers.base import (
     AssistantTurn,
     GenerationSettings,
+    LLMConversation,
     LLMError,
     LLMProvider,
     StopReason,
@@ -118,6 +119,12 @@ class InvestigationAgent:
             settings=self._settings,
         )
         conversation.add_user_message(briefing)
+        try:
+            return await self._loop(conversation, context)
+        finally:
+            await conversation.aclose()
+
+    async def _loop(self, conversation: LLMConversation, context: ToolContext) -> AgentResult:
         result = AgentResult(draft=None, stop_reason=StopCode.COMPLETED)
         started = self._monotonic()
         finalize: str | None = None

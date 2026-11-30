@@ -30,16 +30,19 @@ provider.
   | `/connect` | add a connection (admins) |
   | `/status` | connection health and running work |
   | `/errors` | quick error scan, no AI |
-  | `/analyze` | start an investigation |
+  | `/analyze` | full investigation with a structured, evidence-validated report |
   | `/history` | recent investigations |
   | `/settings` | account and AI settings |
   | `/cancel` | cancel the current action |
 
-  Any other text starts an investigation. Progress updates live in the chat.
+  Any other text is a chat: the assistant answers directly and queries the active project's
+  logs when the question needs them (naming a project in the message makes it active).
+  Progress updates live in the chat.
 - **REST API** (`/api/v1`, OpenAPI at `/docs`): auth, users, projects, Grafana/Loki connections
   (test and discovery), investigations (start, status, steps, report, cancel), AI configuration,
   usage and cost, audit log.
-- **AI providers:** Anthropic (default `claude-opus-5-5`) and OpenAI, behind one interface. Both
+- **AI providers:** Anthropic (default `claude-opus-5-5`), OpenAI, and `claude_code` (a Claude
+  subscription through the Claude Agent SDK, no API key), behind one interface. All
   support tool calling and structured report output, track tokens, cache usage and cost, and
   enforce retries, timeouts and per-investigation budgets.
 - **Grafana and Loki:** direct Loki, or Loki through the Grafana datasource proxy. Grafana uses a

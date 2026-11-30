@@ -99,6 +99,15 @@ following neutral types:
 | Caching | `cache_control` on the stable prefix (system + tools) | automatic prefix caching |
 | Refusals | server-side fallback model (beta), `refusal` stop reason | `refusal` field |
 
+A third provider, `claude_code`, runs the model through the Claude Agent SDK with a Claude
+subscription token (`CLAUDE_CODE_OAUTH_TOKEN`). The SDK owns the model loop in a Claude Code
+subprocess and reaches the tools through an in-process MCP server, so the adapter inverts
+control: a turn ends when tool calls appear in the message stream, and the MCP handlers wait
+for the results the agent passes to `add_tool_results`. The agent therefore keeps its budgets,
+argument validation and evidence store. The subprocess has no built-in tools and loads no
+settings; "no tools on the final turn" cannot be enforced there, so late calls are rejected by
+the agent instead.
+
 Token usage, including cache reads and writes, is recorded per turn. Cost is estimated from a
 price table with optional `AI_PRICING_OVERRIDES`. An unknown model gets cost `null`, never a
 guess.
@@ -277,7 +286,7 @@ documents every variable. The required ones are:
 | `CREDENTIALS_ENCRYPTION_KEYS` | `keyid:base64key[,old...]`: AES-256 keys for stored credentials |
 | `JWT_SECRET_KEY` | ≥ 32 random characters, signs API tokens |
 | `POSTGRES_PASSWORD` | database password (compose builds `DATABASE_URL` from it) |
-| `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` | the key for `AI_PROVIDER` |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` | the credential for `AI_PROVIDER` |
 | `TELEGRAM_BOT_TOKEN` | required for the bot and for progress or report delivery |
 
 Groups of optional settings:

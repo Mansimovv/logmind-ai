@@ -26,6 +26,7 @@ from app.ai.providers.base import (
 from app.core.redaction import default_redactor
 
 PROVIDER_NAME = "openai"
+DEFAULT_BASE_URL = "https://api.openai.com/v1"
 _FINISH_REASONS = {
     "tool_calls": StopReason.TOOL_USE,
     "function_call": StopReason.TOOL_USE,
@@ -187,7 +188,9 @@ class OpenAIProvider(LLMProvider):
     ) -> None:
         self._client = openai.AsyncOpenAI(
             api_key=api_key,
-            base_url=base_url,
+            # Always explicit: given None, the SDK falls back to the OPENAI_BASE_URL environment
+            # variable, which docker compose exports as "" from a blank .env line.
+            base_url=base_url or DEFAULT_BASE_URL,
             timeout=timeout_seconds,
             max_retries=max_retries,
             http_client=http_client,

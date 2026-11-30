@@ -20,6 +20,7 @@ from app.models import (
     InvestigationReport,
     Project,
     TelegramAccount,
+    UsageRecord,
 )
 from app.models.enums import Confidence, InvestigationSource, InvestigationStatus, ReportOrigin
 from app.services.actor import Actor
@@ -27,7 +28,7 @@ from app.services.users import TelegramLinkService
 from app.telegram.formatting import TELEGRAM_LIMIT, format_report, split_message
 from app.telegram.service import Reply, TelegramBotService
 from tests.factories import Tenant, seed_tenant
-from tests.fakes import FakeLoki
+from tests.fakes import FakeLoki, FakeProvider, text_turn, tool_turn
 
 TG_USER = 424242
 
@@ -154,6 +155,87 @@ async def test_errors_command_scans_without_ai(runtime: Runtime) -> None:
 
     assert "<b>3×</b> api" in reply.text
     assert "3 errors in 1 patterns" in reply.text
+
+
+async def test_chat_answers_from_the_logs_and_remembers_the_conversation(
+    runtime: Runtime,
+) -> None:
+    tenant = await seed_tenant(runtime)
+    actor, account = await link(runtime, tenant)
+    now = datetime.now(UTC)
+    loki = FakeLoki(
+        streams=[
+            ({"app": "api"}, [(to_ns(now - timedelta(minutes=2)), 'level=error msg="db timeout"')])
+        ]
+    )
+    provider = FakeProvider(
+        [
+            tool_turn(("filter_errors", {})),
+            text_turn('{"reply": "<b>api</b>: db timeout"}'),
+            text_turn("plain answer"),
+        ]
+    )
+    stages: list[str] = []
+
+    async def on_stage(stage: str) -> None:
+        stages.append(stage)
+
+    async with runtime.session_factory() as session:
+        svc = TelegramBotService(
+            session,
+            runtime,
+            FakeQueue(),
+            client_factory(runtime, loki),
+            provider_factory=lambda _settings, _name: provider,
+        )
+        account = await session.merge(account)
+        # The inflected project name ("Shopda") selects the project.
+        first = await svc.chat(actor, account, "Shopda niyə xəta var?", on_stage=on_stage)
+        second = await svc.chat(actor, account, "bəs dünən?", on_stage=on_stage)
+        await session.commit()
+        usage = (await session.scalars(select(UsageRecord))).all()
+
+    assert (first.text, second.text) == ("<b>api</b>: db timeout", "plain answer")
+    assert stages == ["Filtering errors"]
+    assert account.selected_project_id == tenant.project.id
+    first_briefing, second_briefing = (c.user_messages[0] for c in provider.conversations)
+    assert "Active project: Shop" in first_briefing and "<earlier_messages>" not in first_briefing
+    assert "developer: Shopda niyə xəta var?" in second_briefing
+    assert "assistant: <b>api</b>: db timeout" in second_briefing
+    assert "db timeout" in provider.conversations[0].tool_results[0][0].content
+    assert [(u.requests, u.investigation_id) for u in usage] == [(2, None), (1, None)]
+
+
+async def test_chat_without_a_project_offers_no_tools_and_lists_projects(
+    runtime: Runtime,
+) -> None:
+    tenant = await seed_tenant(runtime)
+    actor, account = await link(runtime, tenant)
+    async with runtime.session_factory() as session:
+        session.add(
+            Project(
+                id=uuid.uuid4(),
+                organization_id=tenant.organization.id,
+                name="Billing",
+                slug="billing",
+            )
+        )
+        await session.commit()
+    provider = FakeProvider([text_turn('{"reply": "Which project?"}')])
+
+    async def on_stage(stage: str) -> None:
+        raise AssertionError("no tool should run")
+
+    async with runtime.session_factory() as session:
+        svc = TelegramBotService(
+            session, runtime, FakeQueue(), provider_factory=lambda _settings, _name: provider
+        )
+        reply = await svc.chat(actor, await session.merge(account), "salam", on_stage=on_stage)
+
+    conversation = provider.conversations[0]
+    assert reply.text == "Which project?"
+    assert conversation.tools == []
+    assert "Available projects: Billing, Shop" in conversation.user_messages[0]
 
 
 async def test_connect_flow_stores_encrypted_token_and_never_echoes_it(runtime: Runtime) -> None:

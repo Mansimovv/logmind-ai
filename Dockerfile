@@ -15,8 +15,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY pyproject.toml uv.lock alembic.ini README.md ./
 COPY app ./app
 COPY migrations ./migrations
+# uv only rebuilds a cached local project when pyproject.toml changes, not when its sources do;
+# force the rebuild so the image never ships a stale wheel of the app.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-editable
+    uv sync --locked --no-dev --no-editable --reinstall-package logmind
 
 FROM python:3.12-slim-bookworm AS runtime
 RUN groupadd --system --gid 10001 logmind \

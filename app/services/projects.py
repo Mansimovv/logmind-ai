@@ -52,13 +52,15 @@ class ProjectService:
                 return candidate
         return None
 
-    async def match_in_text(self, text: str) -> builtins.list[Project]:
-        """Projects whose name or slug appears as a whole word in free text."""
+    async def match_in_text(self, text: str, *, prefix: bool = False) -> builtins.list[Project]:
+        """Projects whose name or slug appears as a whole word in free text. With `prefix` the
+        word may continue, which matches inflected names ("shopda", "shop-da")."""
         lowered = text.casefold()
+        end = "" if prefix else r"(?![\w-])"
         matches = []
         for project in await self.list_all():
             for token in {project.name.casefold(), project.slug}:
-                if re.search(rf"(?<![\w-]){re.escape(token)}(?![\w-])", lowered):
+                if re.search(rf"(?<![\w-]){re.escape(token)}{end}", lowered):
                     matches.append(project)
                     break
         return matches

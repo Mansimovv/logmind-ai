@@ -18,7 +18,7 @@ only if you want to use it from outside the server.
 - Outbound HTTPS to `api.telegram.org`, your AI provider (`api.anthropic.com` or
   `api.openai.com`) and your Grafana or Loki.
 - A Telegram bot token from [@BotFather](https://t.me/BotFather).
-- An Anthropic or OpenAI API key.
+- An Anthropic or OpenAI API key, or a Claude subscription token (see below).
 - A Grafana service account with the **Viewer** role, or a Loki URL with read credentials.
 
 ## 1. Install Docker
@@ -64,7 +64,12 @@ sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(openssl rand -hex 24)|" .env
 Then edit `.env` and set:
 
 - `TELEGRAM_BOT_TOKEN`
-- `AI_PROVIDER` (`anthropic` or `openai`) and the matching `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`
+- `AI_PROVIDER` (`anthropic` or `openai`) and the matching `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+  To use a Claude subscription instead of an API key, set `AI_PROVIDER=claude_code` and put the
+  token printed by `claude setup-token` (run it on any machine with Claude Code) into
+  `CLAUDE_CODE_OAUTH_TOKEN`. Usage then counts against that subscription's limits, so this is
+  meant for your own bot, not for a service shared with other people.
+- `CHAT_TIMEZONE` (for example `Asia/Baku`) so times in chat are read and shown in your zone
 - optionally `AI_MODEL`, the budgets, and the rate limits (every variable is documented inline)
 
 If your Loki or Grafana is on a private network the server can reach (VPN, VPC, LAN), allow its

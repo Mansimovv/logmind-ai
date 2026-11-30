@@ -132,6 +132,9 @@ class LLMConversation(ABC):
         schema still applies, so the reply text is the structured final answer.
         """
 
+    async def aclose(self) -> None:  # noqa: B027 - optional hook, most providers hold nothing
+        """Release resources held by the conversation (e.g. a subprocess)."""
+
 
 class LLMProvider(ABC):
     name: str

@@ -90,7 +90,7 @@ def query_limits(settings: Settings) -> QueryLimits:
     )
 
 
-_TOOL_STAGES = {
+TOOL_STAGES = {
     "discover_services": "Discovering services",
     "discover_labels": "Inspecting labels",
     "search_logs": "Searching logs",
@@ -156,7 +156,7 @@ class _StepRecorder:
             )
         )
         await self.progress.update(
-            self.investigation, _TOOL_STAGES.get(execution.call.name, "Investigating")
+            self.investigation, TOOL_STAGES.get(execution.call.name, "Investigating")
         )
 
 

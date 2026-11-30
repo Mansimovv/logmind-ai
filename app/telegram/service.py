@@ -4,6 +4,7 @@ translate updates into these calls and send the returned replies."""
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from html import escape
@@ -12,7 +13,11 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.providers.base import ToolCall
+from app.ai.agents.chat import ChatAgent
+from app.ai.prompts.chat import build_chat_briefing
+from app.ai.providers.base import GenerationSettings, ToolCall
+from app.ai.providers.factory import ProviderNotConfiguredError, create_provider
+from app.ai.providers.pricing import PricingTable
 from app.ai.tools.context import ToolContext
 from app.ai.tools.log_tools import TOOLS
 from app.ai.tools.registry import ToolRegistry
@@ -20,8 +25,8 @@ from app.core.errors import NotFoundError, ValidationFailedError
 from app.core.runtime import Runtime
 from app.integrations.factory import ConnectionClientFactory
 from app.investigations.evidence import EvidenceStore
-from app.investigations.runner import query_limits
-from app.models import Investigation, Project, TelegramAccount
+from app.investigations.runner import TOOL_STAGES, ProviderFactory, query_limits
+from app.models import Investigation, Project, TelegramAccount, UsageRecord
 from app.models.enums import InvestigationSource, InvestigationStatus
 from app.schemas.connections import GrafanaConnectionCreate, LokiConnectionCreate
 from app.schemas.investigations import InvestigationCreate
@@ -40,20 +45,26 @@ from app.telegram.formatting import (
 )
 
 PENDING_QUESTION_KEY = "logmind:tg:pending:{user}"
+CHAT_HISTORY_KEY = "logmind:tg:chat:{user}"
+CHAT_BUSY_KEY = "logmind:tg:chat:busy:{user}"
+_CHAT_HISTORY_MESSAGES = 12
+_CHAT_HISTORY_CHARS = 2000
+_CHAT_HISTORY_TTL_SECONDS = 2 * 3600
 _PENDING_TTL_SECONDS = 600
 _MAX_ERROR_MINUTES = 24 * 60
 _HISTORY_SIZE = 10
 
 HELP_TEXT = (
     "<b>LogMind</b> investigates your Grafana Loki logs with AI. It is strictly read-only.\n\n"
-    "Describe a problem in plain text, e.g. <i>Users get 502 on checkout since 14:00</i>, "
-    "and LogMind will search the logs and report what the evidence shows.\n\n"
+    "Just write to it: ask a question or describe a problem, e.g. <i>Users get 502 on checkout "
+    "in shop since 14:00, find out why</i>. LogMind searches the logs and answers in the chat; "
+    "naming a project makes it the active one.\n\n"
     "/projects – choose the active project\n"
     "/connections – Grafana/Loki connections of the project\n"
     "/connect – add a Grafana or Loki connection (admins)\n"
     "/status – connection health and running investigations\n"
     "/errors [minutes] – quick error scan without AI (default 60)\n"
-    "/analyze &lt;question&gt; – start an investigation\n"
+    "/analyze &lt;question&gt; – full investigation with a structured report\n"
     "/history – your recent investigations\n"
     "/settings – your account and AI settings\n"
     "/cancel – cancel the current action or running investigation\n"
@@ -81,6 +92,7 @@ class TelegramBotService:
         runtime: Runtime,
         queue: InvestigationQueue,
         clients: ConnectionClientFactory | None = None,
+        provider_factory: ProviderFactory = create_provider,
     ) -> None:
         self._session = session
         self._runtime = runtime
@@ -89,6 +101,7 @@ class TelegramBotService:
         self._clients = clients or ConnectionClientFactory(
             runtime.settings, runtime.outbound_policy, runtime.secret_box
         )
+        self._provider_factory = provider_factory
 
     # --- account linking ---------------------------------------------------------------------
     async def link(
@@ -295,6 +308,140 @@ class TelegramBotService:
         if execution.is_error:
             return Reply(f"The error scan failed: {escape(execution.error or 'unknown error')}")
         return Reply(format_error_patterns(project.name, minutes, json.loads(execution.content)))
+
+    # --- chat (free text) -------------------------------------------------------------------------
+    async def chat(
+        self,
+        actor: Actor,
+        account: TelegramAccount,
+        message: str,
+        *,
+        on_stage: Callable[[str], Awaitable[None]],
+    ) -> Reply:
+        """Answer a free-text message, querying the active project's logs when needed. The
+        reply text is model-written Telegram HTML; senders must fall back to plain text."""
+        busy_key = CHAT_BUSY_KEY.format(user=account.telegram_user_id)
+        busy_ttl = self._settings.investigation_max_duration_seconds + 120
+        if not await self._runtime.redis.set(busy_key, "1", nx=True, ex=busy_ttl):
+            return Reply("I am still working on your previous message; please wait for it.")
+        try:
+            return await self._chat(actor, account, message, on_stage)
+        finally:
+            await self._runtime.redis.delete(busy_key)
+
+    async def _chat(
+        self,
+        actor: Actor,
+        account: TelegramAccount,
+        message: str,
+        on_stage: Callable[[str], Awaitable[None]],
+    ) -> Reply:
+        projects = ProjectService(self._session, actor)
+        named = await projects.match_in_text(message, prefix=True)
+        if len(named) == 1:  # naming a project in the message makes it the active one
+            account.selected_project_id = named[0].id
+        project = named[0] if len(named) == 1 else await self._selected_project(actor, account)
+        service = self._connections(actor)
+        connections = await service.list_loki(project.id) if project else []
+        services = await service.list_services(project.id) if project and connections else []
+        config = await resolve_effective_config(
+            self._session,
+            self._settings,
+            organization_id=actor.organization_id,
+            project_id=project.id if project else None,
+        )
+        try:
+            provider = self._provider_factory(self._settings, config.provider)
+        except ProviderNotConfiguredError as exc:
+            return Reply(escape(str(exc)))
+
+        history_key = CHAT_HISTORY_KEY.format(user=account.telegram_user_id)
+        history: list[list[str]] = json.loads(await self._runtime.redis.get(history_key) or "[]")
+        now = datetime.now(UTC)
+        window = (
+            now - timedelta(minutes=self._settings.investigation_default_lookback_minutes),
+            now,
+        )
+        context = (
+            ToolContext(
+                connections=connections,
+                client_provider=self._clients.loki,
+                evidence=EvidenceStore(self._runtime.redactor),
+                limits=query_limits(self._settings),
+                default_limit=self._settings.loki_default_entries_limit,
+                max_series=self._settings.loki_max_series,
+                window=window,
+            )
+            if connections
+            else None
+        )
+        agent = ChatAgent(
+            provider,
+            GenerationSettings(
+                model=config.model,
+                max_output_tokens=self._settings.ai_max_output_tokens,
+                reasoning_effort=config.reasoning_effort,
+            ),
+            ToolRegistry(
+                TOOLS if connections else [],
+                max_result_chars=self._settings.investigation_tool_result_max_chars,
+            ),
+            max_tool_calls=config.max_tool_calls,
+            max_duration_seconds=config.max_duration_seconds,
+            on_tool=lambda execution: on_stage(
+                TOOL_STAGES.get(execution.call.name, "Investigating")
+            ),
+        )
+        briefing = build_chat_briefing(
+            message=message,
+            history=[(role, text) for role, text in history],
+            project=project,
+            project_names=[p.name for p in await projects.list_all()],
+            connections=connections,
+            known_services=sorted({s.label_value for s in services}),
+            window=window,
+            now=now,
+            timezone=self._settings.chat_timezone,
+            max_tool_calls=config.max_tool_calls,
+            max_range=timedelta(hours=self._settings.loki_max_query_range_hours),
+            max_lookback=timedelta(days=self._settings.loki_max_lookback_days),
+        )
+        try:
+            result = await agent.run(briefing, context)
+        finally:
+            if context is not None:
+                await context.aclose()
+
+        if result.llm_turns and result.model:
+            self._session.add(
+                UsageRecord(
+                    organization_id=actor.organization_id,
+                    project_id=project.id if project else None,
+                    provider=config.provider.value,
+                    model=result.model[:128],
+                    requests=result.llm_turns,
+                    input_tokens=result.usage.input_tokens,
+                    output_tokens=result.usage.output_tokens,
+                    cache_read_tokens=result.usage.cache_read_tokens,
+                    cache_write_tokens=result.usage.cache_write_tokens,
+                    estimated_cost_usd=PricingTable(self._settings.ai_pricing_overrides).estimate(
+                        result.model, result.usage
+                    ),
+                )
+            )
+        if result.reply is None:
+            failure = self._runtime.redactor.redact(result.failure or "unknown error")
+            return Reply(f"⚠️ I could not answer: {escape(failure)}")
+        history += [
+            ["developer", message[:_CHAT_HISTORY_CHARS]],
+            ["assistant", result.reply[:_CHAT_HISTORY_CHARS]],
+        ]
+        await self._runtime.redis.set(
+            history_key,
+            json.dumps(history[-_CHAT_HISTORY_MESSAGES:], ensure_ascii=False),
+            ex=_CHAT_HISTORY_TTL_SECONDS,
+        )
+        return Reply(result.reply)
 
     # --- investigations ---------------------------------------------------------------------------
     def _investigations(self, actor: Actor) -> InvestigationService:

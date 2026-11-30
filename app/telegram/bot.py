@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from html import escape
 from typing import Any
@@ -14,7 +15,7 @@ from uuid import UUID
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -36,12 +37,14 @@ from app.models import TelegramAccount
 from app.services.actor import Actor
 from app.services.investigations import InvestigationQueue
 from app.services.users import TelegramLinkService
+from app.telegram.formatting import split_message
 from app.telegram.service import HELP_TEXT, Reply, TelegramBotService
 from app.workers.queue import ArqInvestigationQueue
 
 logger = logging.getLogger(__name__)
 router = Router(name="logmind")
 _MIN_QUESTION_CHARS = 5
+_MIN_STAGE_EDIT_INTERVAL_SECONDS = 3.0
 
 COMMANDS = [
     BotCommand(command="projects", description="Choose the active project"),
@@ -49,7 +52,7 @@ COMMANDS = [
     BotCommand(command="connect", description="Add a connection (admins)"),
     BotCommand(command="status", description="Connection health and running work"),
     BotCommand(command="errors", description="Quick error scan without AI"),
-    BotCommand(command="analyze", description="Start an investigation"),
+    BotCommand(command="analyze", description="Full investigation with a report"),
     BotCommand(command="history", description="Recent investigations"),
     BotCommand(command="settings", description="Account and AI settings"),
     BotCommand(command="cancel", description="Cancel the current action"),
@@ -371,12 +374,36 @@ async def cb_report(callback: CallbackQuery, svc: TelegramBotService, actor: Act
         await callback.message.answer(chunk)
 
 
-# --- free text = a new investigation ------------------------------------------------------------
+# --- free text = chat ---------------------------------------------------------------------------
 @router.message(F.text & ~F.text.startswith("/"))
 async def free_text(
     message: Message, svc: TelegramBotService, actor: Actor | None, account: TelegramAccount | None
 ) -> None:
-    await _investigate(message, message.text or "", svc, actor, account)
+    if not (linked := _linked(actor, account)):
+        await answer(message, svc.unlinked())
+        return
+    status = await message.answer("🔎 Thinking…")
+    last_edit = 0.0
+
+    async def on_stage(stage: str) -> None:
+        nonlocal last_edit
+        now = time.monotonic()
+        if now - last_edit < _MIN_STAGE_EDIT_INTERVAL_SECONDS:
+            return
+        last_edit = now
+        with contextlib.suppress(TelegramAPIError):
+            await status.edit_text(f"🔎 {escape(stage)}…")
+
+    try:
+        reply = await svc.chat(*linked, message.text or "", on_stage=on_stage)
+    finally:
+        with contextlib.suppress(TelegramAPIError):
+            await status.delete()
+    for chunk in split_message(reply.text):
+        try:
+            await message.answer(chunk)
+        except TelegramBadRequest:  # the model's HTML did not parse; send it as plain text
+            await message.answer(chunk, parse_mode=None)
 
 
 async def _investigate(

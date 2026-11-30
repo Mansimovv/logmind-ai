@@ -284,6 +284,26 @@ async def test_openai_tool_calls_usage_and_invalid_arguments() -> None:
     assert recorder.requests[1]["tool_choice"] == "none"
 
 
+async def test_openai_ignores_blank_base_url_in_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # docker compose `env_file` exports `OPENAI_BASE_URL=` as an empty variable; the SDK would
+    # read it and send every request to a URL without a host.
+    monkeypatch.setenv("OPENAI_BASE_URL", "")
+    urls: list[str] = []
+
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        urls.append(str(request.url))
+        return openai_completion({"content": '{"summary": "ok"}'}, "stop")
+
+    conversation = make_openai(Recorder([reply]))
+    conversation.add_user_message("x")
+
+    await conversation.generate()
+
+    assert urls == ["https://api.openai.com/v1/chat/completions"]
+
+
 async def test_openai_refusal_is_reported() -> None:
     recorder = Recorder(
         [openai_completion({"content": None, "refusal": "I can't help with that"}, "stop")]
