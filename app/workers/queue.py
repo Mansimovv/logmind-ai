@@ -1,9 +1,11 @@
-"""Enqueueing investigations onto the arq job queue (Redis)."""
+"""Enqueueing investigations: the arq job queue (Redis), or an HTTP self-call on Vercel."""
 
 from __future__ import annotations
 
+import contextlib
 from uuid import UUID
 
+import httpx2
 from arq.connections import ArqRedis, RedisSettings, create_pool
 
 from app.core.config import Settings
@@ -31,3 +33,27 @@ class ArqInvestigationQueue:
 
     async def close(self) -> None:
         await self._pool.aclose()
+
+
+class HttpInvestigationQueue:
+    """Serverless stand-in for the worker: every investigation runs in its own request to this
+    deployment (`POST /internal/investigations/{id}/run`)."""
+
+    def __init__(self, settings: Settings, *, transport: httpx2.AsyncBaseTransport | None = None):
+        self._client = httpx2.AsyncClient(
+            base_url=settings.base_url,
+            headers={"Authorization": f"Bearer {settings.internal_secret}"},
+            timeout=httpx2.Timeout(10, read=2),
+            transport=transport,
+            trust_env=False,
+        )
+
+    async def enqueue(self, investigation_id: UUID) -> None:
+        # The run outlives this request. A response within the read timeout is an early
+        # rejection; no response means the run was accepted and is in progress.
+        with contextlib.suppress(httpx2.ReadTimeout):
+            response = await self._client.post(f"/internal/investigations/{investigation_id}/run")
+            response.raise_for_status()
+
+    async def close(self) -> None:
+        await self._client.aclose()

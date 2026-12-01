@@ -10,6 +10,7 @@ from alembic import context
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from app.core.config import normalize_database_url
 from app.models import Base
 
 config = context.config
@@ -23,7 +24,7 @@ def _database_url() -> str:
     url = config.attributes.get("database_url") or os.environ.get("DATABASE_URL")
     if not url:
         raise RuntimeError("DATABASE_URL must be set to run migrations")
-    return str(url)
+    return normalize_database_url(str(url))
 
 
 def run_migrations_offline() -> None:

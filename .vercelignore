@@ -1,0 +1,9 @@
+.env
+.env.*
+.venv
+tests
+docs
+openspec
+docker
+Dockerfile
+docker-compose.yml

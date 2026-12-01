@@ -5,19 +5,21 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from aiogram.fsm.storage.redis import RedisStorage
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
 from app.api.errors import install_error_handlers
 from app.api.middleware import request_context
-from app.api.routes import admin, auth, connections, health, investigations, projects
+from app.api.routes import admin, auth, connections, health, internal, investigations, projects
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.core.runtime import Runtime
 from app.integrations.factory import ConnectionClientFactory
 from app.services.investigations import InvestigationQueue
-from app.workers.queue import ArqInvestigationQueue
+from app.telegram.bot import build_dispatcher, create_bot
+from app.workers.queue import ArqInvestigationQueue, HttpInvestigationQueue
 
 API_PREFIX = "/api/v1"
 
@@ -39,15 +41,27 @@ def create_app(
             redact_emails=settings.redact_emails,
         )
         owned_runtime = runtime is None
-        owned_queue: ArqInvestigationQueue | None = None
+        owned_queue: ArqInvestigationQueue | HttpInvestigationQueue | None = None
+        storage: RedisStorage | None = None
         if owned_runtime:
             app.state.runtime = Runtime.create(settings)
         if queue is None:
-            owned_queue = await ArqInvestigationQueue.connect(settings)
+            if settings.vercel:
+                owned_queue = HttpInvestigationQueue(settings)
+            else:
+                owned_queue = await ArqInvestigationQueue.connect(settings)
             app.state.queue = owned_queue
+        if settings.vercel and settings.telegram_bot_token is not None:
+            # No polling process on Vercel: updates arrive on /telegram/webhook.
+            storage = RedisStorage.from_url(settings.redis_url)
+            app.state.bot = create_bot(settings)
+            app.state.dispatcher = build_dispatcher(app.state.runtime, app.state.queue, storage)
         try:
             yield
         finally:
+            if storage is not None:
+                await app.state.bot.session.close()
+                await storage.close()
             if owned_queue is not None:
                 await owned_queue.close()
             if owned_runtime:
@@ -69,6 +83,7 @@ def create_app(
     if queue is not None:
         app.state.queue = queue
     app.state.client_factory = client_factory
+    app.state.bot = None
 
     install_error_handlers(app)
     app.middleware("http")(request_context)
@@ -82,6 +97,8 @@ def create_app(
         )
 
     app.include_router(health.router)
+    if settings.vercel:
+        app.include_router(internal.router)
     for router in (
         auth.router,
         projects.router,

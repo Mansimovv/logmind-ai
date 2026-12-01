@@ -5,6 +5,8 @@ Every variable is documented in `.env.example` and `docs/ARCHITECTURE.md`.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 from decimal import Decimal
 from enum import StrEnum
@@ -13,6 +15,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 
 class Environment(StrEnum):
@@ -43,6 +46,23 @@ class ModelPrice(BaseModel):
     cache_write: Decimal | None = None
 
 
+# On Vercel a function is killed at 300 s (Hobby); the agent may add a 90 s final-turn grace.
+VERCEL_MAX_INVESTIGATION_SECONDS = 180
+_MIN_CRON_SECRET = 16
+
+
+def normalize_database_url(value: str) -> str:
+    """Managed PostgreSQL (Neon, Supabase, ...) hands out libpq URLs; rewrite them for asyncpg."""
+    url = make_url(value)
+    if url.drivername not in ("postgres", "postgresql"):
+        return value
+    query = {k: v for k, v in url.query.items() if k != "channel_binding"}
+    if "sslmode" in query:
+        query["ssl"] = query.pop("sslmode")
+    url = url.set(drivername="postgresql+asyncpg", query=query)
+    return url.render_as_string(hide_password=False)
+
+
 def _split_csv(value: Any) -> Any:
     if isinstance(value, str):
         return [item.strip() for item in value.split(",") if item.strip()]
@@ -63,6 +83,16 @@ class Settings(BaseSettings):
     log_json: bool = True
     api_docs_enabled: bool = True
     api_cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
+
+    # --- serverless (Vercel) -----------------------------------------------------------------
+    # Vercel sets VERCEL=1 and VERCEL_PROJECT_PRODUCTION_URL itself. In this mode there is no
+    # worker or polling bot: see docs/VERCEL.md.
+    vercel: bool = False
+    vercel_project_production_url: str | None = None
+    # Overrides the URL this deployment is reached at (Telegram webhook, self-invocation).
+    public_base_url: str | None = None
+    # Authenticates Vercel Cron and the internal run endpoint; the webhook secret derives from it.
+    cron_secret: SecretStr | None = None
 
     # --- storage -----------------------------------------------------------------------------
     database_url: str = "postgresql+asyncpg://logmind:logmind@localhost:5432/logmind"
@@ -139,6 +169,11 @@ class Settings(BaseSettings):
     def _parse_csv(cls, value: Any) -> Any:
         return _split_csv(value)
 
+    @field_validator("database_url")
+    @classmethod
+    def _asyncpg_url(cls, value: str) -> str:
+        return normalize_database_url(value)
+
     @field_validator("ai_pricing_overrides", mode="before")
     @classmethod
     def _parse_pricing(cls, value: Any) -> Any:
@@ -154,6 +189,8 @@ class Settings(BaseSettings):
         "openai_api_key",
         "claude_code_oauth_token",
         "telegram_bot_token",
+        "public_base_url",
+        "cron_secret",
         mode="before",
     )
     @classmethod
@@ -166,7 +203,36 @@ class Settings(BaseSettings):
     def _check_production_safety(self) -> Settings:
         if self.is_production and len(self.jwt_secret_key.get_secret_value()) < 32:
             raise ValueError("JWT_SECRET_KEY must be at least 32 characters in production")
+        if self.vercel:
+            secret = self.cron_secret.get_secret_value() if self.cron_secret else ""
+            if len(secret) < _MIN_CRON_SECRET:
+                raise ValueError("CRON_SECRET must be at least 16 characters on Vercel")
+            if self.ai_provider is AIProviderName.CLAUDE_CODE:
+                raise ValueError("AI_PROVIDER=claude_code is not available on Vercel")
+            self.investigation_max_duration_seconds = min(
+                self.investigation_max_duration_seconds, VERCEL_MAX_INVESTIGATION_SECONDS
+            )
         return self
+
+    @property
+    def base_url(self) -> str:
+        if self.public_base_url:
+            return self.public_base_url.rstrip("/")
+        if self.vercel_project_production_url:
+            return f"https://{self.vercel_project_production_url}"
+        raise RuntimeError("PUBLIC_BASE_URL is not set")
+
+    @property
+    def internal_secret(self) -> str:
+        if self.cron_secret is None:
+            raise RuntimeError("CRON_SECRET is not set")
+        return self.cron_secret.get_secret_value()
+
+    @property
+    def telegram_webhook_secret(self) -> str:
+        return hmac.new(
+            self.internal_secret.encode(), b"telegram-webhook", hashlib.sha256
+        ).hexdigest()
 
     @property
     def resolved_ai_model(self) -> str:

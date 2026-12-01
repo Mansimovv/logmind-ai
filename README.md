@@ -64,13 +64,16 @@ docker compose exec api logmind create-admin --org-name Acme --org-slug acme \
 
 Send `/start <code>` to your bot, add a connection with `/connect`, and ask a question.
 
+To run everything on Vercel instead (webhook bot, no worker), see
+[docs/VERCEL.md](docs/VERCEL.md).
+
 ## Local development
 
 Requirements: Python 3.12+, [uv](https://docs.astral.sh/uv/) and Docker (for PostgreSQL and
 Redis).
 
 ```bash
-uv sync
+uv sync --extra claude-code
 docker run -d --name logmind-pg -e POSTGRES_USER=logmind -e POSTGRES_PASSWORD=dev \
   -e POSTGRES_DB=logmind -p 127.0.0.1:5432:5432 postgres:17.6-alpine
 docker run -d --name logmind-redis -p 127.0.0.1:6379:6379 redis:7.4-alpine

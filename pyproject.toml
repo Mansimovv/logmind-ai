@@ -18,15 +18,21 @@ dependencies = [
     "httpx2>=2.16,<3",
     "anthropic>=2.10,<3",
     "openai>=3.55,<4",
-    "claude-agent-sdk>=0.2.189,<0.3",
     "cryptography>=50",
     "argon2-cffi>=25.1",
     "pyjwt>=2.15",
     "python-multipart>=0.0.34",
 ]
 
+[project.optional-dependencies]
+# AI_PROVIDER=claude_code. Bundles the Claude Code CLI (~380 MB), so it is left out on Vercel.
+claude-code = ["claude-agent-sdk>=0.2.189,<0.3"]
+
 [project.scripts]
 logmind = "app.cli:main"
+
+[tool.vercel]
+entrypoint = "app.asgi:app"
 
 [dependency-groups]
 dev = [

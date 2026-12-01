@@ -11,14 +11,14 @@ WORKDIR /app
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-    uv sync --locked --no-install-project --no-dev
+    uv sync --locked --no-install-project --no-dev --extra claude-code
 COPY pyproject.toml uv.lock alembic.ini README.md ./
 COPY app ./app
 COPY migrations ./migrations
 # uv only rebuilds a cached local project when pyproject.toml changes, not when its sources do;
 # force the rebuild so the image never ships a stale wheel of the app.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-editable --reinstall-package logmind
+    uv sync --locked --no-dev --no-editable --extra claude-code --reinstall-package logmind
 
 FROM python:3.12-slim-bookworm AS runtime
 RUN groupadd --system --gid 10001 logmind \

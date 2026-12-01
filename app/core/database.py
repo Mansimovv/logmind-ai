@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from sqlalchemy import event
+from sqlalchemy import NullPool, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -30,6 +30,9 @@ def create_engine(settings: Settings) -> AsyncEngine:
             cursor.close()
 
         return engine
+    if settings.vercel:
+        # Instances are frozen between requests, so pooled connections would go stale.
+        return create_async_engine(url, echo=settings.database_echo, poolclass=NullPool)
     return create_async_engine(
         url,
         echo=settings.database_echo,

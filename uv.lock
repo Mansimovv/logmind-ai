@@ -1366,7 +1366,6 @@ dependencies = [
     { name = "argon2-cffi" },
     { name = "arq" },
     { name = "asyncpg" },
-    { name = "claude-agent-sdk" },
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx2" },
@@ -1378,6 +1377,11 @@ dependencies = [
     { name = "redis" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "uvicorn", extra = ["standard"] },
+]
+
+[package.optional-dependencies]
+claude-code = [
+    { name = "claude-agent-sdk" },
 ]
 
 [package.dev-dependencies]
@@ -1398,7 +1402,7 @@ requires-dist = [
     { name = "argon2-cffi", specifier = ">=25.1" },
     { name = "arq", specifier = ">=0.28" },
     { name = "asyncpg", specifier = ">=0.32" },
-    { name = "claude-agent-sdk", specifier = ">=0.2.189,<0.3" },
+    { name = "claude-agent-sdk", marker = "extra == 'claude-code'", specifier = ">=0.2.189,<0.3" },
     { name = "cryptography", specifier = ">=50" },
     { name = "fastapi", specifier = ">=0.163,<1" },
     { name = "httpx2", specifier = ">=2.16,<3" },
@@ -1411,6 +1415,7 @@ requires-dist = [
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.1,<2.2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54" },
 ]
+provides-extras = ["claude-code"]
 
 [package.metadata.requires-dev]
 dev = [

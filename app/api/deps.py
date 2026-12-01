@@ -52,6 +52,11 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
 
 
 def client_ip(request: Request) -> str | None:
+    if request.app.state.runtime.settings.vercel:
+        # Vercel overwrites this header, so the client cannot spoof it.
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
     return request.client.host if request.client else None
 
 

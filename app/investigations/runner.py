@@ -46,12 +46,14 @@ from app.models import (
 )
 from app.models.enums import InvestigationStatus, ReportOrigin, StepKind, StepStatus
 from app.repositories.connections import ConnectionRepository
+from app.repositories.investigations import InvestigationRepository
 from app.services.ai_config import resolve_effective_config
 from app.services.investigations import cancel_key
 
 logger = logging.getLogger(__name__)
 ProviderFactory = Callable[[Settings, AIProviderName], LLMProvider]
 _ERROR_CHARS = 1000
+_STALE_GRACE = timedelta(minutes=10)
 
 _FAILURE_LABELS = {
     StopCode.PROVIDER_ERROR: "the AI provider returned an error",
@@ -166,6 +168,20 @@ class _Loaded:
     project: Project
     connections: list[LokiConnection]
     services: list[str]
+
+
+async def fail_stale_investigations(runtime: Runtime) -> int:
+    """Mark investigations whose run died (crashed worker, killed function) as failed."""
+    now = datetime.now(UTC)
+    max_duration = timedelta(seconds=runtime.settings.investigation_max_duration_seconds)
+    async with runtime.session_factory() as session:
+        count = await InvestigationRepository(session).fail_stale(
+            started_before=now - max_duration - _STALE_GRACE, now=now
+        )
+        await session.commit()
+    if count:
+        logger.warning("marked %d stale investigations as failed", count)
+    return count
 
 
 class InvestigationRunner:
