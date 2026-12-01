@@ -9,6 +9,7 @@ from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage
 
 from app.ai.providers.base import (
     GenerationSettings,
+    ImageInput,
     LLMAuthError,
     LLMRateLimitError,
     StopReason,
@@ -43,7 +44,7 @@ class FakeClient:
     def __init__(self, options: ClaudeAgentOptions, scripts: list[list[Step]]) -> None:
         self.options = options
         self.scripts = scripts
-        self.queries: list[str] = []
+        self.queries: list[Any] = []
 
     async def __aenter__(self) -> "FakeClient":
         return self
@@ -51,8 +52,10 @@ class FakeClient:
     async def __aexit__(self, *exc: object) -> None:
         return None
 
-    async def query(self, text: str) -> None:
-        self.queries.append(text)
+    async def query(self, prompt: Any) -> None:
+        if not isinstance(prompt, str):
+            prompt = [message async for message in prompt]
+        self.queries.append(prompt)
 
     async def receive_response(self) -> AsyncIterator[Any]:
         for step in self.scripts.pop(0):
@@ -212,3 +215,20 @@ async def test_errors_are_mapped(step: Step, error_type: type[Exception]) -> Non
             await conversation.generate()
     finally:
         await conversation.aclose()
+
+
+async def test_images_are_sent_as_content_blocks() -> None:
+    conversation, clients = start([[result(structured_output={"summary": "a 502 page"})]])
+    conversation.add_user_message("what is this?", [ImageInput("image/jpeg", b"\xff\xd8jpeg")])
+    try:
+        await conversation.generate()
+    finally:
+        await conversation.aclose()
+    [[message]] = clients[0].queries
+    assert message["message"]["content"] == [
+        {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/jpeg", "data": "/9hqcGVn"},
+        },
+        {"type": "text", "text": "what is this?"},
+    ]

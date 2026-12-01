@@ -17,7 +17,7 @@ import contextlib
 import json
 import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -38,6 +38,7 @@ from claude_agent_sdk import (
 from app.ai.providers.base import (
     AssistantTurn,
     GenerationSettings,
+    ImageInput,
     LLMAuthError,
     LLMBadRequestError,
     LLMConversation,
@@ -108,6 +109,15 @@ def _minus(total: TokenUsage, counted: TokenUsage) -> TokenUsage:
     )
 
 
+async def _as_stream(content: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
+    """A user message with content blocks (images), in the SDK's streaming input format."""
+    yield {
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "parent_tool_use_id": None,
+    }
+
+
 class ClaudeCodeConversation(LLMConversation):
     provider_name = PROVIDER_NAME
 
@@ -143,7 +153,8 @@ class ClaudeCodeConversation(LLMConversation):
             extra_args={"no-session-persistence": None},
         )
         self._pending_text: list[str] = []
-        self._inbox: asyncio.Queue[str] = asyncio.Queue()
+        self._pending_images: list[ImageInput] = []
+        self._inbox: asyncio.Queue[str | list[dict[str, Any]]] = asyncio.Queue()
         self._events: asyncio.Queue[AssistantMessage | ResultMessage | LLMError] = asyncio.Queue()
         self._driver: asyncio.Task[None] | None = None
         # A tool call is seen twice: in the message stream (with its id) and as an MCP handler
@@ -177,8 +188,9 @@ class ClaudeCodeConversation(LLMConversation):
         )
 
     # --- conversation ----------------------------------------------------------------------------
-    def add_user_message(self, text: str) -> None:
+    def add_user_message(self, text: str, images: Sequence[ImageInput] = ()) -> None:
         self._pending_text.append(text)
+        self._pending_images.extend(images)
 
     def add_tool_results(
         self, results: list[ToolResultMessage], *, note: str | None = None
@@ -196,7 +208,8 @@ class ClaudeCodeConversation(LLMConversation):
         try:
             async with self._client_factory(self._options) as client:
                 while True:
-                    await client.query(await self._inbox.get())
+                    prompt = await self._inbox.get()
+                    await client.query(prompt if isinstance(prompt, str) else _as_stream(prompt))
                     async for message in client.receive_response():
                         if isinstance(message, AssistantMessage | ResultMessage):
                             self._events.put_nowait(message)
@@ -219,8 +232,28 @@ class ClaudeCodeConversation(LLMConversation):
         if self._driver is None:
             self._driver = asyncio.create_task(self._drive())
         if self._pending_text:
-            self._inbox.put_nowait("\n\n".join(self._pending_text))
+            prompt = "\n\n".join(self._pending_text)
+            if self._pending_images:
+                self._inbox.put_nowait(
+                    [
+                        *(
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": image.media_type,
+                                    "data": image.base64,
+                                },
+                            }
+                            for image in self._pending_images
+                        ),
+                        {"type": "text", "text": prompt},
+                    ]
+                )
+            else:
+                self._inbox.put_nowait(prompt)
             self._pending_text.clear()
+            self._pending_images.clear()
 
         text: list[str] = []
         calls: list[ToolCall] = []

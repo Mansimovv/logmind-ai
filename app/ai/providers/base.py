@@ -8,7 +8,9 @@ Histories are append-only: earlier turns are never edited, which keeps prompt ca
 
 from __future__ import annotations
 
+import base64
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -20,6 +22,16 @@ class StopReason(StrEnum):
     MAX_TOKENS = "max_tokens"
     REFUSAL = "refusal"
     OTHER = "other"
+
+
+@dataclass(frozen=True)
+class ImageInput:
+    media_type: str  # image/jpeg, image/png, image/gif or image/webp
+    data: bytes
+
+    @property
+    def base64(self) -> str:
+        return base64.b64encode(self.data).decode("ascii")
 
 
 @dataclass(frozen=True)
@@ -116,7 +128,7 @@ class LLMConversation(ABC):
     model: str
 
     @abstractmethod
-    def add_user_message(self, text: str) -> None: ...
+    def add_user_message(self, text: str, images: Sequence[ImageInput] = ()) -> None: ...
 
     @abstractmethod
     def add_tool_results(

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel, ValidationError
@@ -14,6 +14,7 @@ from app.ai.prompts.chat import CHAT_SYSTEM_PROMPT
 from app.ai.prompts.investigator import budget_notice
 from app.ai.providers.base import (
     GenerationSettings,
+    ImageInput,
     LLMConversation,
     LLMError,
     LLMProvider,
@@ -63,7 +64,9 @@ class ChatAgent:
         self._max_duration_seconds = max_duration_seconds
         self._on_tool = on_tool
 
-    async def run(self, briefing: str, context: ToolContext | None) -> ChatResult:
+    async def run(
+        self, briefing: str, context: ToolContext | None, images: Sequence[ImageInput] = ()
+    ) -> ChatResult:
         """`context` is None when there is nothing to query (the registry is then empty)."""
         conversation = self._provider.start_conversation(
             system=CHAT_SYSTEM_PROMPT,
@@ -72,7 +75,7 @@ class ChatAgent:
             response_schema_name=REPLY_SCHEMA_NAME,
             settings=self._settings,
         )
-        conversation.add_user_message(briefing)
+        conversation.add_user_message(briefing, images)
         try:
             return await self._loop(conversation, context)
         finally:

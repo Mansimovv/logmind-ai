@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 import openai
@@ -10,6 +11,7 @@ import openai
 from app.ai.providers.base import (
     AssistantTurn,
     GenerationSettings,
+    ImageInput,
     LLMAuthError,
     LLMBadRequestError,
     LLMConversation,
@@ -87,8 +89,15 @@ class OpenAIConversation(LLMConversation):
             },
         }
 
-    def add_user_message(self, text: str) -> None:
-        self._messages.append({"role": "user", "content": text})
+    def add_user_message(self, text: str, images: Sequence[ImageInput] = ()) -> None:
+        if not images:
+            self._messages.append({"role": "user", "content": text})
+            return
+        parts: list[dict[str, Any]] = [
+            {"type": "image_url", "image_url": {"url": f"data:{i.media_type};base64,{i.base64}"}}
+            for i in images
+        ]
+        self._messages.append({"role": "user", "content": [*parts, {"type": "text", "text": text}]})
 
     def add_tool_results(
         self, results: list[ToolResultMessage], *, note: str | None = None

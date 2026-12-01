@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -14,6 +14,7 @@ import httpx2
 from app.ai.providers.base import (
     AssistantTurn,
     GenerationSettings,
+    ImageInput,
     LLMConversation,
     LLMProvider,
     StopReason,
@@ -192,13 +193,15 @@ class FakeConversation(LLMConversation):
     system: str = ""
     tools: list[ToolSpec] = field(default_factory=list)
     user_messages: list[str] = field(default_factory=list)
+    images: list[ImageInput] = field(default_factory=list)
     tool_results: list[list[ToolResultMessage]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     allow_tools_history: list[bool] = field(default_factory=list)
     turns: int = 0
 
-    def add_user_message(self, text: str) -> None:
+    def add_user_message(self, text: str, images: Sequence[ImageInput] = ()) -> None:
         self.user_messages.append(text)
+        self.images.extend(images)
 
     def add_tool_results(
         self, results: list[ToolResultMessage], *, note: str | None = None

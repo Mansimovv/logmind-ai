@@ -30,6 +30,7 @@ from aiogram.types import (
     TelegramObject,
 )
 
+from app.ai.providers.base import ImageInput
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError, RateLimitedError
 from app.core.logging import configure_logging
@@ -46,6 +47,7 @@ logger = logging.getLogger(__name__)
 router = Router(name="logmind")
 _MIN_QUESTION_CHARS = 5
 _MIN_STAGE_EDIT_INTERVAL_SECONDS = 3.0
+_MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 COMMANDS = [
     BotCommand(command="projects", description="Choose the active project"),
@@ -375,10 +377,46 @@ async def cb_report(callback: CallbackQuery, svc: TelegramBotService, actor: Act
         await callback.message.answer(chunk)
 
 
-# --- free text = chat ---------------------------------------------------------------------------
+# --- free text and images = chat ----------------------------------------------------------------
 @router.message(F.text & ~F.text.startswith("/"))
 async def free_text(
     message: Message, svc: TelegramBotService, actor: Actor | None, account: TelegramAccount | None
+) -> None:
+    await _chat(message, message.text or "", [], svc, actor, account)
+
+
+@router.message(F.photo)
+async def photo(
+    message: Message,
+    bot: Bot,
+    svc: TelegramBotService,
+    actor: Actor | None,
+    account: TelegramAccount | None,
+) -> None:
+    if not message.photo:
+        return
+    # Sizes are sorted ascending; Telegram re-encodes photos as JPEG.
+    largest = next(
+        (p for p in reversed(message.photo) if (p.file_size or 0) <= _MAX_IMAGE_BYTES), None
+    )
+    if largest is None:
+        await message.answer("That image is too large; please send a smaller one.")
+        return
+    buffer = await bot.download(largest)
+    if buffer is None:
+        await message.answer("I could not download that image; please try again.")
+        return
+    text = message.caption or "Look at this image and help with what it shows."
+    await _chat(message, text, [ImageInput("image/jpeg", buffer.read())], svc, actor, account)
+
+
+async def _chat(
+    message: Message,
+    text: str,
+    images: list[ImageInput],
+    svc: TelegramBotService,
+    actor: Actor | None,
+    account: TelegramAccount | None,
 ) -> None:
     if not (linked := _linked(actor, account)):
         await answer(message, svc.unlinked())
@@ -396,7 +434,7 @@ async def free_text(
             await status.edit_text(f"🔎 {escape(stage)}…")
 
     try:
-        reply = await svc.chat(*linked, message.text or "", on_stage=on_stage)
+        reply = await svc.chat(*linked, text, on_stage=on_stage, images=images)
     finally:
         with contextlib.suppress(TelegramAPIError):
             await status.delete()

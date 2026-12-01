@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import anthropic
@@ -9,6 +10,7 @@ import anthropic
 from app.ai.providers.base import (
     AssistantTurn,
     GenerationSettings,
+    ImageInput,
     LLMAuthError,
     LLMBadRequestError,
     LLMConversation,
@@ -82,8 +84,17 @@ class AnthropicConversation(LLMConversation):
         self._messages: list[dict[str, Any]] = []
         self._use_fallback = refusal_fallback and not settings.model.startswith("claude-haiku")
 
-    def add_user_message(self, text: str) -> None:
-        self._messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
+    def add_user_message(self, text: str, images: Sequence[ImageInput] = ()) -> None:
+        content: list[dict[str, Any]] = [
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": i.media_type, "data": i.base64},
+            }
+            for i in images
+        ]
+        self._messages.append(
+            {"role": "user", "content": [*content, {"type": "text", "text": text}]}
+        )
 
     def add_tool_results(
         self, results: list[ToolResultMessage], *, note: str | None = None

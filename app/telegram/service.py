@@ -4,7 +4,7 @@ translate updates into these calls and send the returned replies."""
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from html import escape
@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.agents.chat import ChatAgent
 from app.ai.prompts.chat import build_chat_briefing
-from app.ai.providers.base import GenerationSettings, ToolCall
+from app.ai.providers.base import GenerationSettings, ImageInput, ToolCall
 from app.ai.providers.factory import ProviderNotConfiguredError, create_provider
 from app.ai.providers.pricing import PricingTable
 from app.ai.tools.context import ToolContext
@@ -317,15 +317,17 @@ class TelegramBotService:
         message: str,
         *,
         on_stage: Callable[[str], Awaitable[None]],
+        images: Sequence[ImageInput] = (),
     ) -> Reply:
-        """Answer a free-text message, querying the active project's logs when needed. The
-        reply text is model-written Telegram HTML; senders must fall back to plain text."""
+        """Answer a free-text message (optionally with images), querying the active project's
+        logs when needed. The reply text is model-written Telegram HTML; senders must fall back
+        to plain text."""
         busy_key = CHAT_BUSY_KEY.format(user=account.telegram_user_id)
         busy_ttl = self._settings.investigation_max_duration_seconds + 120
         if not await self._runtime.redis.set(busy_key, "1", nx=True, ex=busy_ttl):
             return Reply("I am still working on your previous message; please wait for it.")
         try:
-            return await self._chat(actor, account, message, on_stage)
+            return await self._chat(actor, account, message, on_stage, images)
         finally:
             await self._runtime.redis.delete(busy_key)
 
@@ -335,6 +337,7 @@ class TelegramBotService:
         account: TelegramAccount,
         message: str,
         on_stage: Callable[[str], Awaitable[None]],
+        images: Sequence[ImageInput],
     ) -> Reply:
         projects = ProjectService(self._session, actor)
         named = await projects.match_in_text(message, prefix=True)
@@ -407,7 +410,7 @@ class TelegramBotService:
             max_lookback=timedelta(days=self._settings.loki_max_lookback_days),
         )
         try:
-            result = await agent.run(briefing, context)
+            result = await agent.run(briefing, context, images)
         finally:
             if context is not None:
                 await context.aclose()
@@ -433,7 +436,7 @@ class TelegramBotService:
             failure = self._runtime.redactor.redact(result.failure or "unknown error")
             return Reply(f"⚠️ I could not answer: {escape(failure)}")
         history += [
-            ["developer", message[:_CHAT_HISTORY_CHARS]],
+            ["developer", ("[sent an image] " if images else "") + message[:_CHAT_HISTORY_CHARS]],
             ["assistant", result.reply[:_CHAT_HISTORY_CHARS]],
         ]
         await self._runtime.redis.set(
