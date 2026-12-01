@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -18,10 +19,11 @@ from app.core.logging import configure_logging
 from app.core.runtime import Runtime
 from app.integrations.factory import ConnectionClientFactory
 from app.services.investigations import InvestigationQueue
-from app.telegram.bot import build_dispatcher, create_bot
+from app.telegram.bot import build_dispatcher, create_bot, register_webhook
 from app.workers.queue import ArqInvestigationQueue, HttpInvestigationQueue
 
 API_PREFIX = "/api/v1"
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -56,6 +58,10 @@ def create_app(
             storage = RedisStorage.from_url(settings.redis_url)
             app.state.bot = create_bot(settings)
             app.state.dispatcher = build_dispatcher(app.state.runtime, app.state.queue, storage)
+            try:
+                await register_webhook(app.state.bot, app.state.runtime)
+            except Exception:  # the API must still start; the daily cron retries
+                logger.exception("could not register the Telegram webhook")
         try:
             yield
         finally:

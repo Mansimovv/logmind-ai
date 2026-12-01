@@ -18,7 +18,7 @@ from app.investigations.runner import (
     ProgressSink,
     fail_stale_investigations,
 )
-from app.telegram.bot import COMMANDS
+from app.telegram.bot import register_webhook
 from app.telegram.progress import TelegramProgress
 
 _UPDATE_SEEN_KEY = "logmind:telegram:update:{id}"
@@ -54,17 +54,11 @@ async def run_investigation(
 
 @internal.get("/cron")
 async def cron(request: Request, runtime: RuntimeDep) -> dict[str, Any]:
-    """Reap stale investigations and (re)register the Telegram webhook. Idempotent: call it
-    once by hand after the first deployment."""
+    """Reap stale investigations and re-register the Telegram webhook. Idempotent."""
     reaped = await fail_stale_investigations(runtime)
     bot = request.app.state.bot
     if bot is not None:
-        await bot.set_webhook(
-            f"{runtime.settings.base_url}/telegram/webhook",
-            secret_token=runtime.settings.telegram_webhook_secret,
-            allowed_updates=["message", "callback_query"],
-        )
-        await bot.set_my_commands(COMMANDS)
+        await register_webhook(bot, runtime, force=True)
     return {"reaped": reaped, "telegram_webhook": bot is not None}
 
 

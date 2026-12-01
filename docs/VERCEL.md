@@ -20,7 +20,13 @@ The mode switches on automatically: Vercel sets `VERCEL=1`.
 - **AI provider.** `AI_PROVIDER=claude_code` is not available (the Claude Code CLI does not fit
   a serverless bundle). Use `anthropic` or `openai` with an API key.
 - **PostgreSQL and Redis are external.** Any managed PostgreSQL (Neon, Supabase, ...) and any
-  Redis reachable over TCP/TLS (Upstash: use the `rediss://` URL, not the REST URL).
+  Redis reachable over TCP/TLS. The Upstash Redis integration (Vercel > Storage) needs no
+  configuration: its `REDIS_URL` / `KV_URL` variable is picked up.
+- **Database URL.** Paste the provider's URL as is. Transaction-mode poolers (Supabase port
+  6543, `?pgbouncer=true`) and unescaped passwords are handled. On Supabase, enable row level
+  security on the tables so the public Data API cannot read them.
+- **Region.** `vercel.json` pins the function to `hnd1` (Tokyo); change it to the region of
+  your database.
 - **Private Loki/Grafana.** Vercel functions run on the public internet; targets on a private
   network are unreachable.
 
@@ -40,7 +46,7 @@ uv run logmind create-admin --org-name Acme --org-slug acme --email you@example.
 ```
 
 Keep the two generated secrets and the printed Telegram link code: the same values go into
-Vercel in the next step. Use a direct (non-pooled) database host for the migration.
+Vercel in the next step. Use a direct or session-mode host (not a transaction-mode pooler) for the migration.
 
 ## 2. Create the Vercel project and set the environment variables
 
@@ -61,15 +67,15 @@ Every other variable in `.env.example` is optional and behaves the same as in Do
 Without `PUBLIC_BASE_URL` the app uses the project's production domain
 (`VERCEL_PROJECT_PRODUCTION_URL`).
 
-## 3. Deploy and register the Telegram webhook
+## 3. Deploy
 
-Deploy (push to the production branch, or `vercel --prod`). Then call the maintenance endpoint
-once; it registers the webhook and the bot commands, and is safe to repeat:
+Deploy (push to the production branch, or `vercel --prod`), then open
+`https://YOUR-DOMAIN/health/ready` once. The first request starts the function, which registers
+the Telegram webhook and the bot commands by itself (the daily cron repeats it). To force it:
 
 ```bash
 curl -H "Authorization: Bearer $CRON_SECRET" https://YOUR-DOMAIN/internal/cron
 # {"reaped":0,"telegram_webhook":true}
-curl https://YOUR-DOMAIN/health/ready
 ```
 
 Send `/start <code>` to the bot, add a connection with `/connect`, and ask a question.

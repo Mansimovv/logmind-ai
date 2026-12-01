@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -452,6 +453,25 @@ def create_bot(settings: Settings) -> Bot:
         settings.telegram_bot_token.get_secret_value(),
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
+
+
+_WEBHOOK_MARKER_KEY = "logmind:telegram:webhook"
+
+
+async def register_webhook(bot: Bot, runtime: Runtime, *, force: bool = False) -> None:
+    """Point Telegram at this deployment. A Redis marker makes repeated cold starts a no-op."""
+    settings = runtime.settings
+    url = f"{settings.base_url}/telegram/webhook"
+    marker = hashlib.sha256(f"{url}|{settings.telegram_webhook_secret}".encode()).hexdigest()
+    if not force and await runtime.redis.get(_WEBHOOK_MARKER_KEY) == marker:
+        return
+    await bot.set_webhook(
+        url,
+        secret_token=settings.telegram_webhook_secret,
+        allowed_updates=["message", "callback_query"],
+    )
+    await bot.set_my_commands(COMMANDS)
+    await runtime.redis.set(_WEBHOOK_MARKER_KEY, marker)
 
 
 async def run_bot() -> None:

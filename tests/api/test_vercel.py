@@ -137,3 +137,18 @@ def test_libpq_urls_are_rewritten_for_asyncpg() -> None:
     )
     untouched = "postgresql+asyncpg://u:p@localhost:5432/app"
     assert normalize_database_url(untouched) == untouched
+
+
+def test_pasted_pooler_url_with_raw_password() -> None:
+    assert (
+        normalize_database_url(
+            "postgresql://app.ref:pa!@#.@pooler.example.com:6543/db?pgbouncer=true"
+        )
+        == "postgresql+asyncpg://app.ref:pa%21%40%23.@pooler.example.com:6543/db"
+        "?prepared_statement_cache_size=0"
+    )
+
+
+def test_upstash_kv_url_is_used_for_redis() -> None:
+    settings = make_settings("sqlite+aiosqlite:///:memory:", kv_url="rediss://kv.example:6379")
+    assert settings.redis_url == "rediss://kv.example:6379"

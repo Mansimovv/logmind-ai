@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from uuid import uuid4
 
 from sqlalchemy import NullPool, event
 from sqlalchemy.engine import make_url
@@ -14,7 +15,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from app.core.config import Settings
+from app.core.config import PGBOUNCER_MARKER, Settings
 
 
 def create_engine(settings: Settings) -> AsyncEngine:
@@ -30,9 +31,19 @@ def create_engine(settings: Settings) -> AsyncEngine:
             cursor.close()
 
         return engine
-    if settings.vercel:
-        # Instances are frozen between requests, so pooled connections would go stale.
-        return create_async_engine(url, echo=settings.database_echo, poolclass=NullPool)
+    if settings.vercel or url.query.get(PGBOUNCER_MARKER) == "0":
+        # Serverless instances are frozen between requests, so pooled connections would go
+        # stale, and the database is usually behind a transaction-mode pooler (pgbouncer),
+        # where a prepared statement must not be cached or share a name across connections.
+        return create_async_engine(
+            url,
+            echo=settings.database_echo,
+            poolclass=NullPool,
+            connect_args={
+                "statement_cache_size": 0,
+                "prepared_statement_name_func": lambda: f"__asyncpg_{uuid4()}__",
+            },
+        )
     return create_async_engine(
         url,
         echo=settings.database_echo,

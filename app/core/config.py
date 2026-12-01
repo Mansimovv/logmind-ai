@@ -12,6 +12,7 @@ from decimal import Decimal
 from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated, Any
+from urllib.parse import quote, unquote
 
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -49,16 +50,24 @@ class ModelPrice(BaseModel):
 # On Vercel a function is killed at 300 s (Hobby); the agent may add a 90 s final-turn grace.
 VERCEL_MAX_INVESTIGATION_SECONDS = 180
 _MIN_CRON_SECRET = 16
+# asyncpg dialect option; in a URL it also marks a transaction-mode pooler (see create_engine).
+PGBOUNCER_MARKER = "prepared_statement_cache_size"
 
 
 def normalize_database_url(value: str) -> str:
     """Managed PostgreSQL (Neon, Supabase, ...) hands out libpq URLs; rewrite them for asyncpg."""
-    url = make_url(value)
-    if url.drivername not in ("postgres", "postgresql"):
+    scheme, _, rest = value.partition("://")
+    if scheme not in ("postgres", "postgresql"):
         return value
+    # Dashboards paste the password unescaped; the last "@" is the one before the host.
+    credentials, at, location = rest.rpartition("@")
+    user, colon, password = credentials.partition(":")
+    url = make_url(f"{scheme}://{user}{colon}{quote(unquote(password), safe='')}{at}{location}")
     query = {k: v for k, v in url.query.items() if k != "channel_binding"}
     if "sslmode" in query:
         query["ssl"] = query.pop("sslmode")
+    if query.pop("pgbouncer", None) == "true":
+        query[PGBOUNCER_MARKER] = "0"
     url = url.set(drivername="postgresql+asyncpg", query=query)
     return url.render_as_string(hide_password=False)
 
@@ -93,6 +102,8 @@ class Settings(BaseSettings):
     public_base_url: str | None = None
     # Authenticates Vercel Cron and the internal run endpoint; the webhook secret derives from it.
     cron_secret: SecretStr | None = None
+    # The Upstash integration on Vercel exports the Redis URL under this name.
+    kv_url: str | None = None
 
     # --- storage -----------------------------------------------------------------------------
     database_url: str = "postgresql+asyncpg://logmind:logmind@localhost:5432/logmind"
@@ -203,6 +214,8 @@ class Settings(BaseSettings):
     def _check_production_safety(self) -> Settings:
         if self.is_production and len(self.jwt_secret_key.get_secret_value()) < 32:
             raise ValueError("JWT_SECRET_KEY must be at least 32 characters in production")
+        if self.kv_url and "redis_url" not in self.model_fields_set:
+            self.redis_url = self.kv_url
         if self.vercel:
             secret = self.cron_secret.get_secret_value() if self.cron_secret else ""
             if len(secret) < _MIN_CRON_SECRET:
